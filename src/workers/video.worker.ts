@@ -92,7 +92,18 @@ const fonts: FontLoader = async (families) => {
   );
 };
 
-async function draw(project: VideoProject, time: number, maxEdge: number): Promise<void> {
+// Seeking, playback and snapshots share the decoders and the back canvas, so they take turns.
+let turn: Promise<unknown> = Promise.resolve();
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const next = turn.then(work);
+  turn = next.catch(() => {});
+  return next;
+}
+
+const draw = (project: VideoProject, time: number, maxEdge: number) =>
+  inTurn(() => paint(project, time, maxEdge));
+
+async function paint(project: VideoProject, time: number, maxEdge: number): Promise<void> {
   if (!canvas || !compositor) return;
   const scale = Math.min(1, maxEdge / Math.max(project.width, project.height));
   const width = Math.round(project.width * scale);
@@ -178,22 +189,18 @@ const api = {
     }
   },
 
-  // A full-resolution frame, drawn exactly as the export draws it.
   // Source time where the frame shown at `time` begins, or null when the asset has no video frames.
   async frameStart(assetId: string, time: number): Promise<number | null> {
-    const entry = entries.get(assetId);
-    if (!entry?.frames) return null;
-    return entry.frames.startOf(time);
+    const frames = entries.get(assetId)?.frames;
+    if (!frames) return null;
+    return inTurn(() => frames.startOf(time));
   },
 
+  // A full-resolution frame, drawn exactly as the export draws it.
   async snapshot(project: VideoProject, time: number): Promise<Blob> {
     const full = new OffscreenCanvas(project.width, project.height);
-    await new Compositor(full.getContext('2d', { alpha: false })!, fonts).draw(
-      project,
-      time,
-      preview,
-      1,
-    );
+    const compositor = new Compositor(full.getContext('2d', { alpha: false })!, fonts);
+    await inTurn(() => compositor.draw(project, time, preview, 1));
     return full.convertToBlob({ type: 'image/png' });
   },
 

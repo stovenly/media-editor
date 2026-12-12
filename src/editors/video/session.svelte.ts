@@ -22,6 +22,7 @@ import type { VideoApi } from '../../workers/video.worker';
 import { AudioSession } from '../audio/session.svelte';
 
 export const PREVIEW_EDGE = 960;
+const LOADING_AFTER = 150; // ms a frame may take before the preview counts as loading
 const BROWSER_IMAGES = new Set(['jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'ico', 'svg']);
 let exportCounter = 0;
 
@@ -29,6 +30,7 @@ export class VideoSession {
   assets = $state.raw<ReadonlyMap<string, VideoAsset>>(new Map());
   preparing = $state<string | null>(null);
   error = $state<string | null>(null);
+  loading = $state(false); // the preview is still decoding the frame at the playhead
   readonly audio = new AudioSession();
   readonly fontFiles = new Map<string, File>(); // by ProjectFont.id
 
@@ -136,11 +138,17 @@ export class VideoSession {
       while (this.wanted) {
         const { project, time } = this.wanted;
         this.wanted = null;
-        await this.api.render(project, time, PREVIEW_EDGE);
+        const slow = setTimeout(() => (this.loading = true), LOADING_AFTER);
+        try {
+          await this.api.render(project, time, PREVIEW_EDGE);
+        } finally {
+          clearTimeout(slow);
+        }
       }
     } catch (error) {
       this.error = messageOf(error);
     } finally {
+      this.loading = false;
       this.rendering = false;
     }
   }
@@ -151,15 +159,29 @@ export class VideoSession {
     return this.api.colourAt(x, y);
   }
 
-  // Resolves once sound is playing; frames follow the audio clock until `stop`. `heard` is the project
-  // whose sound plays, when that differs from the one whose pictures show.
-  async play(project: VideoProject, from: number, heard: VideoProject = project): Promise<void> {
+  // Waits for the frame at `from` to be on screen, so sound never starts ahead of the picture, then resolves
+  // true once sound is playing; frames follow the audio clock until `stop`. False when `cancelled` turned
+  // true during the wait. `heard` is the project whose sound plays, when that differs from the one shown.
+  async play(
+    project: VideoProject,
+    from: number,
+    heard: VideoProject = project,
+    cancelled: () => boolean = () => false,
+  ): Promise<boolean> {
+    this.render(project, from);
+    await this.rendered;
+    if (cancelled()) return false;
     const duration = videoDuration(project);
     const sound = soundOf(heard, this.assets);
     const ring = await this.audio.play(sound, from, duration);
+    if (cancelled()) {
+      this.audio.stop();
+      return false;
+    }
     this.api.play(project, from, ring, sound.sampleRate, PREVIEW_EDGE).catch((error: unknown) => {
       this.error = messageOf(error);
     });
+    return true;
   }
 
   stop(): void {

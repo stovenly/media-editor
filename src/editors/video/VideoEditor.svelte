@@ -317,7 +317,12 @@
   let reverseFrame = 0;
   $effect(() => () => cancelAnimationFrame(reverseFrame));
 
+  let starting = $state(false);
+  let attempt = 0; // bumped by every halt, so a play still waiting for its first frame gives up
+
   function halt() {
+    attempt++;
+    starting = false;
     if (playing) {
       session.stop();
       playing = false;
@@ -327,11 +332,17 @@
   }
 
   async function play() {
-    if (!project || playing) return;
+    if (!project || playing || starting) return;
     halt();
+    const mine = attempt;
+    starting = true;
     // Within a frame of the end counts as the end, so Play starts over.
-    await session.play(seen!, position >= duration - 1 / project.fps ? 0 : position, heard!);
-    playing = true;
+    const from = position >= duration - 1 / project.fps ? 0 : position;
+    try {
+      if (await session.play(seen!, from, heard!, () => mine !== attempt)) playing = true;
+    } finally {
+      if (mine === attempt) starting = false;
+    }
   }
 
   // Walks the playhead back in real time without sound; each position renders like a seek.
@@ -929,10 +940,16 @@
               <button
                 type="button"
                 class="grid size-10 place-items-center rounded-full bg-accent text-on-accent transition-colors hover:bg-accent-hover"
-                aria-label={playing || reversing ? 'Pause' : 'Play'}
-                onclick={() => (playing || reversing ? halt() : play())}
+                aria-label={playing || reversing ? 'Pause' : starting ? 'Loading' : 'Play'}
+                aria-busy={starting || session.loading}
+                onclick={() => (playing || reversing || starting ? halt() : play())}
               >
-                {#if playing || reversing}<Pause size={18} />{:else}<Play size={18} />{/if}
+                {#if playing || reversing}<Pause
+                    size={18}
+                  />{:else if starting || session.loading}<LoaderCircle
+                    size={18}
+                    class="animate-spin"
+                  />{:else}<Play size={18} />{/if}
               </button>
               <button
                 type="button"
