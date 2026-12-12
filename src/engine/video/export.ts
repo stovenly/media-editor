@@ -140,9 +140,7 @@ export async function exportVideo(
     if (audioSource) output.addAudioTrack(audioSource);
     await output.start();
 
-    const mix = withSound
-      ? renderMix(sound, audio, { from, to: from + seconds, gain: 1 })
-      : null;
+    const mix = withSound ? renderMix(sound, audio, { from, to: from + seconds, gain: 1 }) : null;
     let audioTime = 0;
     const pumpAudio = async (until: number) => {
       if (!mix || !audioSource) return;
@@ -185,42 +183,36 @@ export async function exportVideo(
   };
 
   const quantizer = settings.targetBytes ? undefined : QUANTIZER[codec];
-  const qualityAt = async (rate: number, withQuantizer: boolean) =>
+  const qualityAt = async (rate: number) =>
     new Quality({
-      ...(withQuantizer && quantizer !== undefined ? { quantizer } : {}),
+      ...(quantizer !== undefined ? { quantizer } : {}),
       bitrate: rate,
       bitrateMode: (await constantOk(rate)) ? 'constant' : 'variable',
     });
 
   // Browser encoders ignore bitrate requests on calm footage, so a short sample from the middle is measured
-  // and the request raised before the one full encode.
+  // and the request raised before the one full encode. A fixed quantizer is kept whatever it measures: its
+  // bitrate follows the footage, and some hardware encoders starve every key frame once given a bitrate.
   const sampleCount = Math.min(totalFrames, Math.round(SAMPLE_SECONDS * fps));
   const sampleFirst = Math.floor((totalFrames - sampleCount) / 2);
   let request = bitrate;
-  let raised = false;
   if (!settings.targetBytes) {
     for (let round = 0; round < SAMPLE_ROUNDS; round++) {
-      const sample = await encode(
-        await qualityAt(request, !raised),
-        sampleFirst,
-        sampleCount,
-        false,
-        (f) => onProgress(((round + f) / SAMPLE_ROUNDS) * SAMPLE_SHARE),
+      const sample = await encode(await qualityAt(request), sampleFirst, sampleCount, false, (f) =>
+        onProgress(((round + f) / SAMPLE_ROUNDS) * SAMPLE_SHARE),
       );
-      if (sample.achieved >= bitrate * SHORTFALL) break;
-      const usedBitrate = sample.mode !== 'quantizer';
+      if (sample.mode === 'quantizer' || sample.achieved >= bitrate * SHORTFALL) break;
       request = Math.min(
         bitrate * MAX_OVERSHOOT,
-        Math.round(usedBitrate ? (request * bitrate) / sample.achieved : request),
+        Math.round((request * bitrate) / sample.achieved),
       );
-      raised = true;
     }
   }
   const start = settings.targetBytes ? 0 : SAMPLE_SHARE;
-  const result = await encode(await qualityAt(request, !raised), 0, totalFrames, hasSound, (f) =>
+  const result = await encode(await qualityAt(request), 0, totalFrames, hasSound, (f) =>
     onProgress(Math.min(0.99, start + (1 - start) * f)),
   );
-  if (!settings.targetBytes && result.achieved < bitrate * SHORTFALL)
+  if (!settings.targetBytes && result.mode !== 'quantizer' && result.achieved < bitrate * SHORTFALL)
     notes.push(
       `This browser's encoder delivered ${(result.achieved / 1e6).toFixed(1)} Mbps of the ${(bitrate / 1e6).toFixed(1)} Mbps asked for, so quality may be lower than the source`,
     );
